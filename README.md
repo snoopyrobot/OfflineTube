@@ -27,3 +27,9 @@ Files app (or over USB using iTunes File Sharing). mkv and webm must be converte
 - Long-press a video in Library to add it to a playlist, rename or delete it.
 
 If the build fails, open the failed run and copy the *Show errors* output.
+
+## Importing from YouTube
+
+The helper in `helper/helper.py` runs on the PC and starts with Windows (shortcut in `shell:startup`).
+Open http://localhost:8787 on the PC for the address and code, and enter them in the app's **YouTube** tab.
+Phone and PC must be on the same Wi-Fi. Its log is `%LOCALAPPDATA%\OfflineTubeHelper\helper.log`.

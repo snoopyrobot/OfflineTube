@@ -4,12 +4,14 @@ import SwiftUI
 struct OfflineTubeApp: App {
     @StateObject private var library: Library
     @StateObject private var player: PlayerModel
+    @StateObject private var importer: YouTubeImporter
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let library = Library()
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: PlayerModel(library: library))
+        _importer = StateObject(wrappedValue: YouTubeImporter(library: library))
     }
 
     var body: some Scene {
@@ -17,6 +19,7 @@ struct OfflineTubeApp: App {
             RootView()
                 .environmentObject(library)
                 .environmentObject(player)
+                .environmentObject(importer)
                 .tint(.red)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -38,6 +41,9 @@ struct RootView: View {
             NavigationStack { LibraryScreen() }
                 .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
                 .tabItem { Label("Library", systemImage: "film.stack") }
+            NavigationStack { YouTubeScreen() }
+                .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+                .tabItem { Label("YouTube", systemImage: "arrow.down.circle") }
         }
         .fullScreenCover(isPresented: $player.isExpanded) {
             PlayerScreen()

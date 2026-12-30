@@ -10,6 +10,7 @@ struct Video: Identifiable, Codable, Hashable {
     var duration: Double = 0
     var position: Double = 0
     var added = Date()
+    var sourceID: String? // YouTube id. Optional so libraries saved by older versions still load.
 
     // Only the file name is stored: iOS changes the container path between installs.
     var url: URL { Paths.documents.appendingPathComponent(fileName) }
@@ -20,6 +21,7 @@ struct Playlist: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var videoIDs: [UUID] = []
+    var sourceID: String?
 }
 
 enum Paths {
@@ -193,6 +195,33 @@ final class Library: ObservableObject {
             n += 1
         }
         return url
+    }
+
+    /// Takes over a finished download. The file name uses the YouTube id, so it is always valid.
+    func addDownloaded(_ file: URL, title: String, sourceID: String) throws {
+        let target = Self.freeURL(for: "\(sourceID).mp4")
+        try FileManager.default.moveItem(at: file, to: target)
+        videos.append(Video(title: title, fileName: target.lastPathComponent, sourceID: sourceID))
+        scan()
+    }
+
+    /// Creates or updates the playlist made from a YouTube playlist, in YouTube's order.
+    /// Videos the user added by hand stay at the end.
+    func syncPlaylist(name: String, sourceID: String, order: [String]) {
+        var byName: [String: UUID] = [:]
+        for video in videos {
+            if let source = video.sourceID { byName[source] = video.id }
+        }
+        let ids = order.compactMap { byName[$0] }
+        if let i = playlists.firstIndex(where: { $0.sourceID == sourceID }) {
+            let updated = ids + playlists[i].videoIDs.filter { !ids.contains($0) }
+            guard updated != playlists[i].videoIDs else { return }
+            playlists[i].videoIDs = updated
+        } else {
+            guard !ids.isEmpty else { return }
+            playlists.append(Playlist(name: name, videoIDs: ids, sourceID: sourceID))
+        }
+        save()
     }
 
     // MARK: Videos
