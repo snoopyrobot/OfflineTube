@@ -40,7 +40,23 @@ struct Thumb: View {
     }
 }
 
+/// Swaps a song for its original video, downloaded by the PC.
+struct GetVideoButton: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var importer: YouTubeImporter
+    let video: Video
+
+    var body: some View {
+        if video.canGetVideo {
+            let waiting = library.gettingVideo.contains(video.id)
+            Button(waiting ? "Getting Video…" : "Get Video", systemImage: "film") { importer.getVideo(for: video) }
+                .disabled(waiting)
+        }
+    }
+}
+
 struct VideoRow: View {
+    @EnvironmentObject private var library: Library
     let video: Video
     var highlighted = false
 
@@ -62,9 +78,18 @@ struct VideoRow: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-            Text(video.title)
-                .font(highlighted ? .subheadline.bold() : .subheadline)
-                .lineLimit(3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(video.title)
+                    .font(highlighted ? .subheadline.bold() : .subheadline)
+                    .lineLimit(3)
+                if library.gettingVideo.contains(video.id) {
+                    Label("Getting video…", systemImage: "arrow.down.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if video.isAudio {
+                    Label("Audio", systemImage: "music.note")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
@@ -93,7 +118,7 @@ struct ImportMenu: View {
         }
         .disabled(library.importing)
         .accessibilityLabel("Add videos")
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .video],
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .video, .mp3],
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
@@ -201,6 +226,7 @@ struct LibraryScreen: View {
 
     @ViewBuilder
     private func actions(for video: Video) -> some View {
+        GetVideoButton(video: video)
         Menu("Add to Playlist", systemImage: "text.badge.plus") {
             ForEach(library.playlists) { playlist in
                 Button(playlist.name) { library.add([video.id], to: playlist.id) }

@@ -51,6 +51,9 @@ struct PlayerScreen: View {
             Text(player.current?.title ?? "")
                 .font(.headline).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let video = player.current {
+                GetVideoButton(video: video).font(.subheadline).buttonStyle(.bordered)
+            }
             HStack {
                 control("shuffle", "Shuffle", active: player.shuffled) { player.toggleShuffle() }
                 Spacer()

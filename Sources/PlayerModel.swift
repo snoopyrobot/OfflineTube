@@ -25,6 +25,7 @@ final class PlayerModel: ObservableObject {
     private var originalQueue: [UUID] = []
     private var subscriptions: Set<AnyCancellable> = []
     private var timeObserver: Any?
+    private let artworkView = UIImageView()
 
     init(library: Library) {
         self.library = library
@@ -33,6 +34,7 @@ final class PlayerModel: ObservableObject {
         controller.allowsPictureInPicturePlayback = true
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.updatesNowPlayingInfoCenter = false
+        setUpArtwork()
         observe()
         setUpRemoteCommands()
     }
@@ -130,7 +132,22 @@ final class PlayerModel: ObservableObject {
         player.play()
     }
 
-    private func load() {
+    /// Call after a song's file was swapped for its video.
+    func reload(_ id: UUID) {
+        if currentID == id { load(autoplay: isPlaying) }
+    }
+
+    /// Cover art sits between the video and the controls, and is only filled for songs.
+    private func setUpArtwork() {
+        controller.loadViewIfNeeded()
+        guard let overlay = controller.contentOverlayView else { return }
+        artworkView.contentMode = .scaleAspectFit
+        artworkView.frame = overlay.bounds
+        artworkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.addSubview(artworkView)
+    }
+
+    private func load(autoplay: Bool = true) {
         guard let video = current else { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -138,7 +155,7 @@ final class PlayerModel: ObservableObject {
         if video.position > 0 {
             player.seek(to: CMTime(seconds: video.position, preferredTimescale: 600))
         }
-        player.play()
+        if autoplay { player.play() }
         updateNowPlaying()
     }
 
@@ -223,6 +240,7 @@ final class PlayerModel: ObservableObject {
 
     private func updateNowPlaying() {
         guard let video = current else { return }
+        artworkView.image = video.isAudio ? ThumbCache.image(for: video) : nil
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: video.title,
             MPMediaItemPropertyPlaybackDuration: video.duration,

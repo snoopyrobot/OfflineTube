@@ -17,7 +17,12 @@ struct ImportJob: Decodable {
     let error: String?
     let playlist: String?
     let playlistID: String?
+    let format: String?
     let items: [Item]
+}
+
+enum DownloadFormat: String {
+    case mp3, mp4
 }
 
 struct HelperError: LocalizedError {
@@ -31,6 +36,7 @@ struct HelperClient {
     private struct NewJob: Encodable {
         let url: String
         let have: [String]
+        let format: String
     }
 
     let base: URL
@@ -48,8 +54,8 @@ struct HelperClient {
         self.code = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
     }
 
-    func start(link: String, have: [String]) async throws -> ImportJob {
-        let body = try JSONEncoder().encode(NewJob(url: link, have: have))
+    func start(link: String, have: [String], format: DownloadFormat) async throws -> ImportJob {
+        let body = try JSONEncoder().encode(NewJob(url: link, have: have, format: format.rawValue))
         return try JSONDecoder().decode(ImportJob.self, from: try await send("POST", "jobs", body: body))
     }
 
@@ -100,46 +106,94 @@ final class YouTubeImporter: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var problems: [String] = []
 
-    private let library: Library
-    private var task: Task<Void, Never>?
-
-    init(library: Library) {
-        self.library = library
+    private struct Request {
+        let link: String
+        let format: DownloadFormat
+        var song: UUID? // set when swapping one song for its video
     }
 
-    func start(link: String, address: String, code: String) {
+    private let library: Library
+    private let player: PlayerModel
+    private var task: Task<Void, Never>?
+    private var queue: [Request] = []
+
+    init(library: Library, player: PlayerModel) {
+        self.library = library
+        self.player = player
+    }
+
+    func start(link: String, format: DownloadFormat) {
+        guard !running else { return }
+        enqueue(Request(link: link.trimmingCharacters(in: .whitespacesAndNewlines), format: format))
+    }
+
+    func getVideo(for video: Video) {
+        guard let sourceID = video.sourceID, !library.gettingVideo.contains(video.id) else { return }
+        guard !Self.setting("helperAddress").isEmpty, !Self.setting("helperCode").isEmpty else {
+            library.message = "Enter your PC's address and code in the YouTube tab first."
+            return
+        }
+        library.gettingVideo.insert(video.id)
+        enqueue(Request(link: "https://www.youtube.com/watch?v=\(sourceID)", format: .mp4, song: video.id))
+    }
+
+    private static func setting(_ key: String) -> String {
+        UserDefaults.standard.string(forKey: key) ?? ""
+    }
+
+    private func enqueue(_ request: Request) {
+        queue.append(request)
         guard !running else { return }
         running = true
-        job = nil
-        problems = []
-        status = "Contacting your PC…"
         // Transfers stop when the phone locks, so keep it awake.
         UIApplication.shared.isIdleTimerDisabled = true
         task = Task {
-            await run(link: link.trimmingCharacters(in: .whitespacesAndNewlines), address: address, code: code)
+            while !queue.isEmpty {
+                let next = queue.removeFirst()
+                await perform(next)
+            }
             UIApplication.shared.isIdleTimerDisabled = false
             running = false
         }
     }
 
+    private func perform(_ request: Request) async {
+        job = nil
+        problems = []
+        status = "Contacting your PC…"
+        await run(link: request.link, format: request.format,
+                  address: Self.setting("helperAddress"), code: Self.setting("helperCode"))
+        guard let song = request.song else { return }
+        library.gettingVideo.remove(song)
+        if !Task.isCancelled, let video = library.video(song), video.isAudio {
+            library.message = "Couldn't get the video for “\(video.title)”.\n" + (problems.first ?? status)
+        }
+    }
+
     func cancel() {
         status = "Cancelling…"
+        for request in queue {
+            if let song = request.song { library.gettingVideo.remove(song) }
+        }
+        queue = []
         task?.cancel()
     }
 
-    private func run(link: String, address: String, code: String) async {
+    private func run(link: String, format: DownloadFormat, address: String, code: String) async {
         var client: HelperClient?
         var jobID: String?
         do {
             let helper = try HelperClient(address: address, code: code)
             client = helper
-            let first = try await helper.start(link: link, have: library.videos.compactMap { $0.sourceID })
+            // When asking for videos, songs don't count as already here: they get swapped.
+            let have = library.videos.filter { format == .mp3 || !$0.isAudio }.compactMap { $0.sourceID }
+            let first = try await helper.start(link: link, have: have, format: format)
             jobID = first.id
             job = first
             try await follow(first.id, helper)
         } catch {
             if Task.isCancelled {
-                status = "Cancelled. Videos that already arrived are kept."
+                status = "Cancelled. Anything that already arrived is kept."
             } else if error is URLError {
                 status = "Can't reach your PC. Check that it's on, on the same Wi-Fi, and that the address is right. "
                     + "Also allow OfflineTube in Settings > Privacy & Security > Local Network."
@@ -168,7 +222,11 @@ final class YouTubeImporter: ObservableObject {
                 for item in current.items where item.state == "ready" && !fetched.contains(item.index) {
                     status = "Copying “\(item.title)” to your phone…"
                     let file = try await client.download(job: id, item: item)
-                    try library.addDownloaded(file, title: item.title, sourceID: item.id)
+                    let existing = library.videos.first { $0.sourceID == item.id }?.id
+                    if existing != nil && existing == player.currentID { player.savePosition() }
+                    try library.addDownloaded(file, title: item.title, sourceID: item.id,
+                                              fileExtension: current.format ?? "mp4")
+                    if let existing { player.reload(existing) }
                     fetched.insert(item.index)
                     syncPlaylist(current)
                     try? await client.delete("jobs/\(id)/files/\(item.index)")
@@ -194,13 +252,13 @@ final class YouTubeImporter: ObservableObject {
     private func summary(_ job: ImportJob, fetched: Int) -> String {
         if job.state == "listing" { return "Reading the link…" }
         let wanted = job.items.filter { $0.state != "have" }.count
-        return "\(fetched) of \(wanted) videos on your phone"
+        return "\(fetched) of \(wanted) on your phone"
     }
 
     private func finish(_ job: ImportJob, fetched: Int) {
         problems = job.items.filter { $0.state == "failed" }.map { "\($0.title): \($0.error ?? "failed")" }
         let had = job.items.filter { $0.state == "have" }.count
-        status = "Done. Added \(fetched) video\(fetched == 1 ? "" : "s")"
+        status = "Done. Got \(fetched)"
             + (had > 0 ? ", \(had) already here." : ".")
     }
 
@@ -215,6 +273,7 @@ struct YouTubeScreen: View {
     @AppStorage("helperAddress") private var address = ""
     @AppStorage("helperCode") private var code = ""
     @State private var link = ""
+    @State private var format = DownloadFormat.mp3
 
     private var ready: Bool {
         ![link, address, code].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -234,14 +293,18 @@ struct YouTubeScreen: View {
                     }
                     .labelStyle(.iconOnly)
                 }
+                Picker("Download as", selection: $format) {
+                    Text("Audio (mp3)").tag(DownloadFormat.mp3)
+                    Text("Video (mp4)").tag(DownloadFormat.mp4)
+                }
                 if importer.running {
                     Button("Cancel", role: .cancel) { importer.cancel() }
                 } else {
-                    Button("Import") { importer.start(link: link, address: address, code: code) }
+                    Button("Import") { importer.start(link: link, format: format) }
                         .disabled(!ready)
                 }
             } footer: {
-                Text("Keep the app open while importing. Pasting the same link again only gets what's missing.")
+                Text("Keep the app open while importing. Pasting the same link again only gets what's missing. To swap a song for its video, long-press it and tap Get Video.")
             }
 
             if !importer.status.isEmpty {

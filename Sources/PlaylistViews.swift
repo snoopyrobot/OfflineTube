@@ -85,6 +85,7 @@ struct PlaylistScreen: View {
                     VideoRow(video: video)
                 }
                 .buttonStyle(.plain)
+                .contextMenu { GetVideoButton(video: video) }
             }
             .onDelete { library.removeVideos(at: $0, from: playlistID) }
             .onMove { library.moveVideos(from: $0, to: $1, in: playlistID) }

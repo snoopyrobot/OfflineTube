@@ -14,6 +14,9 @@ struct Video: Identifiable, Codable, Hashable {
 
     // Only the file name is stored: iOS changes the container path between installs.
     var url: URL { Paths.documents.appendingPathComponent(fileName) }
+    var isAudio: Bool { url.pathExtension.lowercased() == "mp3" }
+    /// Songs that came from YouTube can be swapped for the original video.
+    var canGetVideo: Bool { isAudio && sourceID != nil }
     var thumbURL: URL { Paths.thumbs.appendingPathComponent("\(id.uuidString).jpg") }
 }
 
@@ -29,7 +32,7 @@ enum Paths {
     static let support = URL.applicationSupportDirectory
     static let thumbs = support.appendingPathComponent("Thumbs", isDirectory: true)
     static let database = support.appendingPathComponent("library.json")
-    static let playableExtensions: Set<String> = ["mp4", "m4v", "mov"]
+    static let playableExtensions: Set<String> = ["mp4", "m4v", "mov", "mp3"]
 
     static func isPlayable(_ url: URL) -> Bool {
         playableExtensions.contains(url.pathExtension.lowercased())
@@ -63,6 +66,8 @@ final class Library: ObservableObject {
     @Published private(set) var playlists: [Playlist] = []
     @Published var importing = false
     @Published var message: String?
+    /// Songs waiting for their video from the PC.
+    @Published var gettingVideo: Set<UUID> = []
 
     private var loadingMetadata: Set<UUID> = []
 
@@ -130,6 +135,10 @@ final class Library: ObservableObject {
     nonisolated private static func readMetadata(url: URL, thumbURL: URL) async -> Double {
         let asset = AVURLAsset(url: url)
         guard let time = try? await asset.load(.duration), time.seconds.isFinite else { return 0 }
+        if url.pathExtension.lowercased() == "mp3" {
+            await saveArtwork(of: asset, to: thumbURL)
+            return time.seconds
+        }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 480, height: 480)
@@ -138,6 +147,18 @@ final class Library: ObservableObject {
             try? UIImage(cgImage: result.image).jpegData(compressionQuality: 0.8)?.write(to: thumbURL)
         }
         return time.seconds
+    }
+
+    /// The PC helper embeds the YouTube thumbnail as cover art.
+    nonisolated private static func saveArtwork(of asset: AVURLAsset, to thumbURL: URL) async {
+        guard let metadata = try? await asset.load(.commonMetadata),
+              let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork).first,
+              let loaded = try? await item.load(.dataValue),
+              let image = UIImage(data: loaded), image.size.width > 0 else { return }
+        let scale = min(1, 640 / image.size.width)
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let small = image.preparingThumbnail(of: size) ?? image
+        try? small.jpegData(compressionQuality: 0.85)?.write(to: thumbURL)
     }
 
     func importFiles(_ urls: [URL], into playlistID: UUID? = nil) async {
@@ -151,7 +172,7 @@ final class Library: ObservableObject {
             add(videos.filter { names.contains($0.fileName) }.map { $0.id }, to: playlistID)
         }
         if !result.failed.isEmpty {
-            message = "Couldn't import (only mp4, mov and m4v work):\n" + result.failed.joined(separator: "\n")
+            message = "Couldn't import (only mp4, mov, m4v and mp3 work):\n" + result.failed.joined(separator: "\n")
         }
     }
 
@@ -198,9 +219,17 @@ final class Library: ObservableObject {
     }
 
     /// Takes over a finished download. The file name uses the YouTube id, so it is always valid.
-    func addDownloaded(_ file: URL, title: String, sourceID: String) throws {
-        let target = Self.freeURL(for: "\(sourceID).mp4")
+    /// If we already have it as a song, the file is swapped and playlists, title and cover stay.
+    func addDownloaded(_ file: URL, title: String, sourceID: String, fileExtension: String) throws {
+        let target = Self.freeURL(for: "\(sourceID).\(fileExtension)")
         try FileManager.default.moveItem(at: file, to: target)
+        if let i = videos.firstIndex(where: { $0.sourceID == sourceID }) {
+            let old = videos[i].url
+            videos[i].fileName = target.lastPathComponent
+            save()
+            try? FileManager.default.removeItem(at: old)
+            return
+        }
         videos.append(Video(title: title, fileName: target.lastPathComponent, sourceID: sourceID))
         scan()
     }

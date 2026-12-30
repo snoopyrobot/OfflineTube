@@ -10,8 +10,9 @@ struct OfflineTubeApp: App {
     init() {
         let library = Library()
         _library = StateObject(wrappedValue: library)
-        _player = StateObject(wrappedValue: PlayerModel(library: library))
-        _importer = StateObject(wrappedValue: YouTubeImporter(library: library))
+        let player = PlayerModel(library: library)
+        _player = StateObject(wrappedValue: player)
+        _importer = StateObject(wrappedValue: YouTubeImporter(library: library, player: player))
     }
 
     var body: some Scene {
@@ -32,6 +33,7 @@ struct OfflineTubeApp: App {
 struct RootView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var player: PlayerModel
+    @EnvironmentObject private var importer: YouTubeImporter
 
     var body: some View {
         TabView {
@@ -49,6 +51,7 @@ struct RootView: View {
             PlayerScreen()
                 .environmentObject(library)
                 .environmentObject(player)
+                .environmentObject(importer)
         }
         .alert("OfflineTube", isPresented: isPresent($library.message)) {
             Button("OK", role: .cancel) {}

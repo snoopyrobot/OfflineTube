@@ -2,7 +2,7 @@
 
 API (every call needs the X-Pair-Code header):
   GET    /ping
-  POST   /jobs                {"url": ..., "have": [youtube ids]}
+  POST   /jobs                {"url": ..., "have": [youtube ids], "format": "mp3" or "mp4"}
   GET    /jobs/<id>
   GET    /jobs/<id>/files/<n>
   DELETE /jobs/<id>/files/<n>  phone has it, delete the PC copy
@@ -34,7 +34,12 @@ UPDATE_STAMP = HOME / "last-update.txt"
 
 ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
-FORMAT = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[vcodec^=avc1][height<=1080]"
+FORMAT_ARGS = {
+    "mp4": ["-f", "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[vcodec^=avc1][height<=1080]",
+            "--merge-output-format", "mp4"],
+    "mp3": ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "192K",
+            "--embed-thumbnail", "--convert-thumbnails", "jpg"],
+}
 ABANDONED_AFTER = 60 * 60
 MIN_FREE_BYTES = 2 * 1024**3
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -98,10 +103,11 @@ def update_ytdlp():
 
 
 class Job:
-    def __init__(self, url, have):
+    def __init__(self, url, have, format):
         self.id = secrets.token_hex(8)
         self.url = url
         self.have = have
+        self.format = format
         self.state = "listing"  # listing, downloading, done, failed
         self.error = None
         self.playlist = None
@@ -115,7 +121,7 @@ class Job:
     def snapshot(self):
         keys = ("index", "id", "title", "state", "progress", "error", "size")
         return {
-            "id": self.id, "state": self.state, "error": self.error,
+            "id": self.id, "state": self.state, "error": self.error, "format": self.format,
             "playlist": self.playlist, "playlistID": self.playlist_id,
             "items": [{k: item.get(k) for k in keys} for item in self.items],
         }
@@ -224,9 +230,9 @@ class Job:
             if match:
                 item["progress"] = float(match.group(1)) / 100
 
-        target = self.dir / f"{item['id']}.mp4"
+        target = self.dir / f"{item['id']}.{self.format}"
         code, _, error = self.run_ytdlp([
-            "-f", FORMAT, "--merge-output-format", "mp4", "--no-playlist", "--newline", "--no-mtime",
+            *FORMAT_ARGS[self.format], "--no-playlist", "--newline", "--no-mtime",
             "--progress-template", "download:PROGRESS %(progress._percent_str)s",
             "-o", str(self.dir / "%(id)s.%(ext)s"),
             "--", f"https://www.youtube.com/watch?v={item['id']}",
@@ -323,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": "That video isn't ready."})
         with open(item["path"], "rb") as f:
             self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", "audio/mpeg" if job.format == "mp3" else "video/mp4")
             self.send_header("Content-Length", str(item["size"]))
             self.end_headers()
             try:
@@ -356,11 +362,14 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             url = body["url"].strip()
             have = {v for v in body.get("have", []) if isinstance(v, str)}
+            file_format = body.get("format", "mp4")  # app 1.1 doesn't send it and expects mp4
+            if file_format not in ("mp3", "mp4"):
+                raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, {"error": "Bad request."})
         if not valid_link(url):
             return self.reply(400, {"error": "That isn't a YouTube link."})
-        job = Job(url, have)
+        job = Job(url, have, file_format)
         with jobs_lock:
             if len(jobs) >= 5:
                 return self.reply(429, {"error": "Too many imports at once."})

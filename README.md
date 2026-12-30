@@ -32,4 +32,5 @@ If the build fails, open the failed run and copy the *Show errors* output.
 
 The helper in `helper/helper.py` runs on the PC and starts with Windows (shortcut in `shell:startup`).
 Open http://localhost:8787 on the PC for the address and code, and enter them in the app's **YouTube** tab.
-Phone and PC must be on the same Wi-Fi. Its log is `%LOCALAPPDATA%\OfflineTubeHelper\helper.log`.
+Phone and PC must be on the same Wi-Fi. Imports are mp3 with cover art unless you pick Video; long-press a
+song and tap **Get Video** to swap it for the mp4. The helper's log is `%LOCALAPPDATA%\OfflineTubeHelper\helper.log`.
